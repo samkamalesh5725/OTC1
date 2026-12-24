@@ -1,0 +1,5 @@
+cd /d C:\OTC\files
+set TWELVEDATA_API_KEY=a9f8db1a81c043caa35a37c78f2f53a9
+start "" http://localhost:8000
+python -m uvicorn main:app
+pause

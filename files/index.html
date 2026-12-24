@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OTC trading assistant</title>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{--bg:#10151f;--panel:#171e2b;--line:#2a3446;--text:#dce3ee;--dim:#8a97ab;--up:#2fbf8a;--down:#ef5b67;--warn:#e8b64c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 "IBM Plex Sans",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{display:flex;flex-wrap:wrap;gap:8px;padding:10px;border-bottom:1px solid var(--line);align-items:center}
+input,button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:6px 10px;font:inherit}
+input[type=number]{width:95px}
+button[aria-pressed=true]{border-color:var(--warn)}
+main{display:flex;height:calc(100vh - 58px)}
+#chart{flex:1;min-width:0}
+aside{width:340px;overflow:auto;background:var(--panel);border-left:1px solid var(--line);padding:0 14px 20px}
+aside.off{display:none}
+h2{font-size:14px;margin:18px 0 6px;border-bottom:1px solid var(--line)}
+#side{font-size:30px;font-weight:700}
+.row{display:flex;justify-content:space-between;gap:10px}
+.up{color:var(--up)}.down{color:var(--down)}.warn{color:var(--warn)}.dim{color:var(--dim)}
+@media(max-width:760px){main{display:block;height:auto}#chart{height:60vh}aside{width:auto}header{position:static}}
+</style>
+</head>
+<body>
+<header>
+<b>OTC</b>
+<input id="sym" list="syms" value="XAUUSD" aria-label="Instrument">
+<datalist id="syms"></datalist>
+<span id="tfs"></span>
+<label>Balance $ <input type="number" id="bal" value="10000" min="1"></label>
+<label>Risk % <input type="number" id="risk" value="0.5" step="0.1" min="0.1" max="5"></label>
+<button id="toggle">Signal panel</button>
+</header>
+<main>
+<div id="chart"></div>
+<aside id="panel"><div id="out" aria-live="polite"></div><h2>Signal history</h2><div id="hist"></div></aside>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const SYMS="XAUUSD EURUSD GBPUSD USDJPY AUDUSD NZDUSD USDCAD USDCHF EURJPY GBPJPY".split(" ");
+let sym="XAUUSD",tf="15min",data=null,seq=0,lines=[];
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const ist=s=>new Date(s).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})+" IST";
+const fmt=v=>v.toFixed(sym==="XAUUSD"?2:sym.endsWith("JPY")?3:5);
+const row=(a,b,c="")=>`<div class="row"><span class="dim">${a}</span><span class="${c}">${b}</span></div>`;
+const chart=LightweightCharts.createChart($("chart"),{autoSize:true,layout:{background:{color:"#10151f"},textColor:"#8a97ab"},grid:{vertLines:{color:"#1c2433"},horzLines:{color:"#1c2433"}},
+ timeScale:{timeVisible:true},localization:{timeFormatter:t=>ist(t*1000)}});
+const series=chart.addCandlestickSeries({upColor:"#2fbf8a",downColor:"#ef5b67",borderVisible:false,wickUpColor:"#2fbf8a",wickDownColor:"#ef5b67"});
+$("syms").innerHTML=SYMS.map(s=>`<option value="${s}">`).join("");
+for(const [k,n] of [["1week","W"],["1day","D"],["4h","4H"],["1h","1H"],["15min","15M"]]){
+ const b=document.createElement("button");b.textContent=n;b.ariaPressed=k===tf;
+ b.onclick=()=>{tf=k;[...$("tfs").children].forEach(x=>x.ariaPressed=x===b);draw();chart.timeScale().fitContent()};
+ $("tfs").append(b);
+}
+function line(price,title,color){lines.push(series.createPriceLine({price,title,color,lineWidth:1,lineStyle:2}))}
+function draw(){
+ lines.forEach(l=>series.removePriceLine(l));lines=[];
+ if(!data){series.setData([]);return}
+ const d=sym==="XAUUSD"?2:sym.endsWith("JPY")?3:5;
+ series.applyOptions({priceFormat:{type:"price",precision:d,minMove:10**-d}});
+ series.setData(data.candles[tf]);
+ for(const [k,v] of Object.entries(data.levels))line(v,k,"#66748c");
+ const s=data.signal;
+ if(s){line(s.entry,"Entry","#e8b64c");line(s.stop,"SL","#ef5b67");s.targets.forEach((t,i)=>line(t,"TP"+(i+1),"#2fbf8a"));s.fvg.forEach(p=>line(p,"FVG","#7aa2f7"))}
+}
+function panel(){
+ const s=data.signal,cls=s?(s.side==="BUY"?"up":"down"):"warn";
+ let h=`<h2>${sym}</h2><div id="side" class="${cls}">${s?s.side:"NO TRADE"}</div>`;
+ if(s){
+  h+=row("Status",s.status,"warn")+row("Entry",fmt(s.entry))+row("FVG zone",s.fvg.map(fmt).join(" – "))+row("Stop loss",fmt(s.stop),"down");
+  s.targets.forEach((t,i)=>h+=row("TP"+(i+1),`${fmt(t)} (1:${s.rr[i]})`,"up"));
+  h+=row("Lot size (estimate)",s.lots)+row("Loss at stop","$"+s.loss)+row("Profit at TP1","$"+s.profit)+row("Liquidity swept",ist(s.swept_at));
+  h+=`<p class="dim">Model: sweep, displacement, MSS, FVG midpoint in ${s.side==="BUY"?"discount":"premium"}. Invalid if price reaches the stop, or TP1 before entry.</p>`;
+ }else h+=data.reasons.map(r=>`<p class="warn">${esc(r)}</p>`).join("");
+ h+="<h2>Live market</h2>"+row("Last price",fmt(data.price))+row("Session",esc(data.session))+row("Last candle",ist(data.updated))+row("Spread","Not in this feed");
+ h+="<h2>Technical bias</h2>"+[["1week","Weekly"],["1day","Daily"],["4h","4H"],["1h","1H"]].map(([k,n])=>{const b=data.bias[k];return row(n,b.label,b.dir>0?"up":b.dir<0?"down":"dim")}).join("")+row("Fundamental","Not assessed","dim");
+ h+="<h2>Economic calendar</h2>";
+ if(!data.news)h+='<p class="warn">Calendar unavailable</p>';
+ else if(!data.news.length)h+='<p class="dim">No more events listed this week</p>';
+ else h+=data.news.map(e=>`<p><b class="${e.impact==="High"?"down":e.impact==="Medium"?"warn":"dim"}">${esc(e.impact)}</b> ${esc(e.currency)} ${esc(e.title)}<br><span class="dim">${ist(e.at)}, ${e.minutes>0?"in "+Math.floor(e.minutes/60)+"h "+e.minutes%60+"m":"time passed"}. Forecast ${esc(e.forecast||"n/a")}, previous ${esc(e.previous||"n/a")}</span></p>`).join("");
+ $("out").innerHTML=h;
+}
+function history(add){
+ let h=[];try{h=JSON.parse(localStorage.otc||"[]")}catch{}
+ if(add&&!h.some(x=>x.id===add.id)){h=[add,...h].slice(0,30);try{localStorage.otc=JSON.stringify(h)}catch{}}
+ $("hist").innerHTML=h.map(x=>`<p>${esc(x.text)}</p>`).join("")||'<p class="dim">No signals yet</p>';
+}
+async function load(){
+ const mine=++seq,s=sym;
+ try{
+  const r=await fetch(`/api/analyze?symbol=${s}&balance=${+$("bal").value}&risk=${+$("risk").value}`),j=await r.json();
+  if(mine!==seq)return;
+  if(!r.ok)throw Error(typeof j.detail==="string"?j.detail:"Check balance and risk values");
+  data=j;draw();panel();
+  const g=j.signal;if(g)history({id:s+g.swept_at+g.side,text:`${s} ${g.side} at ${fmt(g.entry)}, SL ${fmt(g.stop)}, ${ist(Date.now())}`});
+ }catch(e){
+  if(mine!==seq)return;
+  data=null;draw();$("out").innerHTML=`<h2>${s}</h2><div id="side" class="warn">NO TRADE</div><p>${esc(e.message)}</p>`;
+ }
+}
+function reset(){data=null;draw();$("out").innerHTML="<p>Analysing…</p>";load()}
+$("sym").onfocus=e=>e.target.value="";
+$("sym").onblur=e=>e.target.value=sym;
+$("sym").onchange=e=>{const v=e.target.value.toUpperCase();if(SYMS.includes(v)){sym=v;reset();e.target.blur()}};
+$("bal").onchange=$("risk").onchange=reset;
+$("toggle").onclick=()=>$("panel").classList.toggle("off");
+history();reset();setInterval(load,60000);
+</script>
+</body>
+</html>
